@@ -1,0 +1,1 @@
+//! KelolaKelas Identity Rust workspace.
