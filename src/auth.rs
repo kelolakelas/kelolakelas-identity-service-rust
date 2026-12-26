@@ -1,6 +1,7 @@
 mod factor;
 mod reset;
 mod sessions;
+mod tenant;
 mod token;
 use axum::{
     Json, Router,
@@ -80,7 +81,7 @@ pub fn routes(db: PgPool, cache: Option<redis::Client>) -> Result<Router, &'stat
     Ok(Router::new()
         .nest(
             "/api/v1",
-            Router::new()
+            tenant::routes()
                 .route("/auth/register", post(register))
                 .route("/auth/login", post(login))
                 .route("/auth/memberships", get(sessions::list))
