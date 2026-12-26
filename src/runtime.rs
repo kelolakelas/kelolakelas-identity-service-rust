@@ -184,6 +184,7 @@ async fn stopped(mut stop: watch::Receiver<bool>) {
 pub async fn run() -> Result<(), &'static str> {
     let cfg = Config::load()?;
     let database = pool(cfg.database).await?;
+    let routes = crate::rpc::routes((*database).clone(), cfg.require_tenant);
     let deps = Dependencies {
         database,
         cache: cfg.cache,
@@ -208,6 +209,7 @@ pub async fn run() -> Result<(), &'static str> {
     let (stop, rx) = watch::channel(false);
     let health = LoggedHealth(HealthService::from_health_reporter(HealthReporter::new()));
     let grpc = tonic::transport::Server::builder()
+        .add_routes(routes)
         .add_service(HealthServer::new(health))
         .serve_with_incoming_shutdown(TcpListenerStream::new(grpc), stopped(rx.clone()));
     let http = crate::serve::serve(http, app, cfg.limits, stopped(rx));
