@@ -1,11 +1,11 @@
-//! KelolaKelas Identity Rust — KEL-249 proto spike.
+//! KelolaKelas Identity Rust. The runtime core and KEL-249 fixture are separate.
 //!
 //! Typed tenant contract reconstructed from the pinned Go descriptor projection
 //! (`proto/tenant.descriptor.json`, digest 801ea85a…c830). The Identity service
 //! owns the canonical descriptor; the gateway consumes the same contract and
 //! never reads across checkouts at build time.
 //!
-//! Scope is deliberately a spike: typed `ValidateTenantStatus`, the bare-Struct
+//! The spike includes typed `ValidateTenantStatus`, the bare-Struct
 //! `CheckActiveMembership`, gRPC health and a fixture Axum listener served by
 //! the `kel-proto-server` bin, plus the `kel-proto-sql` SQLx transaction. It is
 //! not a production service and must not claim AC or platform proof by itself;
@@ -13,6 +13,9 @@
 
 pub mod contract;
 pub mod fixture_sql;
+mod limits;
+pub mod runtime;
+mod serve;
 pub mod server;
 pub mod store;
 
