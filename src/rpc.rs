@@ -213,30 +213,13 @@ impl Identity {
         ))
     }
 
-    // The head and last applied report must come from the same snapshot.
     async fn policy(
         &self,
         application: &str,
         key: &str,
     ) -> Result<(i64, Option<(i64, String)>), sqlx::Error> {
-        let row = sqlx::query(
-            "SELECT h.latest_version,applied.version,applied.value::text AS value
-            FROM configuration_heads h LEFT JOIN LATERAL (
-                SELECT v.version,v.value FROM configuration_versions v
-                JOIN configuration_reports r ON r.version_id=v.id
-                WHERE v.application=h.application AND v.environment=h.environment
-                AND v.config_key=h.config_key AND r.status='applied' ORDER BY r.id DESC LIMIT 1
-            ) applied ON h.latest_version>0
-            WHERE h.application=$1 AND h.environment='platform' AND h.config_key=$2",
-        )
-        .bind(application)
-        .bind(key)
-        .fetch_one(&self.db)
-        .await?;
-        Ok((
-            row.get("latest_version"),
-            row.get::<Option<i64>, _>("version").zip(row.get("value")),
-        ))
+        let mut conn = self.db.acquire().await?;
+        applied_policy(&mut conn, application, key).await
     }
 
     async fn catalog(&self) -> Result<Struct, Status> {
@@ -296,6 +279,32 @@ fn parse_fee(text: &str) -> Option<(u32, u32)> {
         && values.1 <= 50000
         && format!("percent_bps={},fixed_fee={}", values.0, values.1) == text)
         .then_some(values)
+}
+
+// The head and last applied report must come from the same snapshot.
+pub(crate) async fn applied_policy(
+    conn: &mut sqlx::PgConnection,
+    application: &str,
+    key: &str,
+) -> Result<(i64, Option<(i64, String)>), sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT h.latest_version,applied.version,applied.value::text AS value
+            FROM configuration_heads h LEFT JOIN LATERAL (
+                SELECT v.version,v.value FROM configuration_versions v
+                JOIN configuration_reports r ON r.version_id=v.id
+                WHERE v.application=h.application AND v.environment=h.environment
+                AND v.config_key=h.config_key AND r.status='applied' ORDER BY r.id DESC LIMIT 1
+            ) applied ON h.latest_version>0
+            WHERE h.application=$1 AND h.environment='platform' AND h.config_key=$2",
+    )
+    .bind(application)
+    .bind(key)
+    .fetch_one(conn)
+    .await?;
+    Ok((
+        row.get("latest_version"),
+        row.get::<Option<i64>, _>("version").zip(row.get("value")),
+    ))
 }
 
 #[cfg(test)]
