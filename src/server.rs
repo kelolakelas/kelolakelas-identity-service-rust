@@ -59,7 +59,7 @@ pub async fn validate_tenant<S: TenantStore>(
 }
 
 /// Go `structString`: a missing, non-string or empty value is "required".
-fn struct_string<'a>(input: &'a Struct, key: &str) -> Result<&'a str, Status> {
+pub(crate) fn struct_string<'a>(input: &'a Struct, key: &str) -> Result<&'a str, Status> {
     match input.fields.get(key).and_then(|value| value.kind.as_ref()) {
         Some(Kind::StringValue(value)) if !value.is_empty() => Ok(value),
         _ => Err(Status::invalid_argument(format!("{key} is required"))),

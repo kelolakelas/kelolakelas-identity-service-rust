@@ -14,6 +14,7 @@
 pub mod contract;
 pub mod fixture_sql;
 mod limits;
+mod rpc;
 pub mod runtime;
 mod serve;
 pub mod server;

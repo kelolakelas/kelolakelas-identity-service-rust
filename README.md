@@ -1,8 +1,10 @@
-## Identity runtime core (KEL-243)
+## Identity runtime and RPCs (KEL-243 and KEL-278)
 
 Run `cargo run --locked --bin identity-server` with the environment from
 `.env.example` and a local PostgreSQL database. HTTP serves GET /health and
-/ready on PORT, gRPC serves health on 50051. Both listeners bind before serving.
+/ready on PORT, gRPC serves health and the seven unary methods in `proto/identity.rpc.json` on 50051.
+`PERMISSION_REQUIRE_TENANT_ID` requires a tenant on every permission check. A membership always requires a tenant.
+Both listeners bind before serving.
 Redis is optional. PostgreSQL TLS remains outside local parity. The fixture
 binary below retains the spike RPCs for KEL-249.
 

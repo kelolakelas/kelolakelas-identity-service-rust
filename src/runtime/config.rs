@@ -5,6 +5,7 @@ use url::Url;
 
 pub(super) struct Config {
     pub port: u16,
+    pub require_tenant: bool,
     pub limits: Limits,
     pub drain: Duration,
     pub database: PgConnectOptions,
@@ -163,6 +164,10 @@ impl Config {
         }
         validate_email(&value("RESEND_BASE_URL", ""))?;
         Ok(Self {
+            require_tenant: matches!(
+                value("PERMISSION_REQUIRE_TENANT_ID", "false").as_str(),
+                "1" | "t" | "T" | "true" | "True" | "TRUE"
+            ),
             port: value("PORT", "8080").parse().map_err(|_| "invalid PORT")?,
             limits: Limits {
                 read_header: seconds("SERVER_READ_HEADER_TIMEOUT_SECONDS", 5),
