@@ -1,3 +1,11 @@
+## Identity runtime core (KEL-243)
+
+Run `cargo run --locked --bin identity-server` with the environment from
+`.env.example` and a local PostgreSQL database. HTTP serves GET /health and
+/ready on PORT, gRPC serves health on 50051. Both listeners bind before serving.
+Redis is optional. PostgreSQL TLS remains outside local parity. The fixture
+binary below retains the spike RPCs for KEL-249.
+
 # KelolaKelas Identity in Rust
 
 Rust workspace for the local Identity rewrite. The Go service defines the existing behavior and persisted contracts.
