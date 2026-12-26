@@ -11,6 +11,7 @@
 //! not a production service and must not claim AC or platform proof by itself;
 //! the isolated collector measures the bins against the pinned Go peer.
 
+mod auth;
 pub mod contract;
 pub mod fixture_sql;
 mod limits;

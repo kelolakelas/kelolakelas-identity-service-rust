@@ -185,6 +185,7 @@ pub async fn run() -> Result<(), &'static str> {
     let cfg = Config::load()?;
     let database = pool(cfg.database).await?;
     let routes = crate::rpc::routes((*database).clone(), cfg.require_tenant);
+    let auth = crate::auth::routes((*database).clone(), cfg.cache.clone())?;
     let deps = Dependencies {
         database,
         cache: cfg.cache,
@@ -196,6 +197,7 @@ pub async fn run() -> Result<(), &'static str> {
         )
         .route("/ready", get(ready))
         .with_state(deps)
+        .merge(auth)
         .fallback(|| async { (StatusCode::NOT_FOUND, "404 page not found") })
         .layer(middleware::from_fn(log_http));
     let mut term = signal(SignalKind::terminate()).map_err(|_| "signal setup failed")?;
