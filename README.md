@@ -25,3 +25,12 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
 cargo build --locked --all-features
 ```
+
+## Authentication (KEL-252)
+
+The local runtime serves registration, password login and reset, tenant
+choices and switching, session checks, and platform TOTP login. It uses the
+existing PostgreSQL tables, optional Redis permission cache and configured
+Resend endpoint. The existing platform factor key is required for decrypting
+previously enrolled factors. The Gateway checkout fixture exercises Go/Rust
+session and storage compatibility with disposable accounts.
