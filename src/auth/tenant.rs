@@ -5,6 +5,7 @@ use axum::{
 };
 use sqlx::PgConnection;
 use std::collections::HashMap;
+mod creator;
 pub(super) mod invitations;
 mod members;
 mod roles;
@@ -25,6 +26,10 @@ pub(super) fn routes() -> Router<Auth> {
         .route(
             "/tenant/settings/location",
             get(settings::location).put(settings::set_location),
+        )
+        .route(
+            "/creator-requests",
+            get(creator::list).post(creator::create),
         )
         .route("/permissions", get(roles::permissions))
         .route("/roles", get(roles::list).post(roles::create))
@@ -157,6 +162,7 @@ fn json_row(row: PgRow) -> Result<Value> {
         "updated_at",
         "expires_at",
         "location_updated_at",
+        "decided_at",
     ] {
         if let Some(Value::String(stamp)) = data.get_mut(key) {
             stamp.push('Z');
