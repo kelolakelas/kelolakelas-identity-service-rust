@@ -1,4 +1,5 @@
 mod factor;
+mod platform;
 mod reset;
 mod sessions;
 mod tenant;
@@ -82,6 +83,7 @@ pub fn routes(db: PgPool, cache: Option<redis::Client>) -> Result<Router, &'stat
         .nest(
             "/api/v1",
             tenant::routes()
+                .nest("/platform", platform::routes(auth.clone()))
                 .route("/auth/register", post(register))
                 .route("/auth/login", post(login))
                 .route("/auth/memberships", get(sessions::list))

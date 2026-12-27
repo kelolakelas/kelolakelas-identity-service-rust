@@ -138,16 +138,7 @@ pub(super) async fn create(
             .await?,
     )?;
     tx.commit().await?;
-    let link = format!("{}/invitations/verify?token={token}", auth.app_url);
-    let escaped = name
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    let sent=!auth.api_key.is_empty() && !auth.from.is_empty() && auth.http.post(format!("{}/emails",auth.resend))
-        .bearer_auth(&auth.api_key).json(&json!({"from":auth.from,"to":[address],
-        "subject":format!("Undangan Bergabung dengan {name} - KelolaKelas"),
-        "html":format!("<p>Anda telah diundang untuk bergabung dengan bimbel <strong>{escaped}</strong> di platform KelolaKelas.</p><a href=\"{link}\">Terima Undangan</a><p>Tautan undangan ini berlaku selama 48 jam.</p>")}))
-        .send().await.is_ok_and(|reply|reply.status().is_success());
+    let sent = send(&auth, &address, &name, &token).await;
     info["email_sent"] = json!(sent);
     let message = if sent {
         "Invitation created and email sent successfully"
@@ -342,4 +333,17 @@ pub(super) async fn accept(
         "Invitation accepted. Select the tenant from your dashboard.",
         json!({"tenant_id":tenant,"member_id":member,"role_id":role}),
     ))
+}
+
+pub(in crate::auth) async fn send(auth: &Auth, address: &str, name: &str, token: &str) -> bool {
+    let link = format!("{}/invitations/verify?token={token}", auth.app_url);
+    let escaped = name
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    !auth.api_key.is_empty() && !auth.from.is_empty() && auth.http.post(format!("{}/emails",auth.resend))
+        .bearer_auth(&auth.api_key).json(&json!({"from":auth.from,"to":[address],
+        "subject":format!("Undangan Bergabung dengan {name} - KelolaKelas"),
+        "html":format!("<p>Anda telah diundang untuk bergabung dengan bimbel <strong>{escaped}</strong> di platform KelolaKelas.</p><a href=\"{link}\">Terima Undangan</a><p>Tautan undangan ini berlaku selama 48 jam.</p>")}))
+        .send().await.is_ok_and(|reply|reply.status().is_success())
 }

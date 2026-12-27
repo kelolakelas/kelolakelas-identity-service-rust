@@ -5,7 +5,7 @@ use axum::{
 };
 use sqlx::PgConnection;
 use std::collections::HashMap;
-mod invitations;
+pub(super) mod invitations;
 mod members;
 mod roles;
 mod settings;

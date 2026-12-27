@@ -66,7 +66,7 @@ fn validate_email(raw: &str) -> Result<(), &'static str> {
     }
 }
 
-fn database() -> Result<PgConnectOptions, &'static str> {
+pub(super) fn database() -> Result<PgConnectOptions, &'static str> {
     let raw = value("DATABASE_URL", "");
     if !matches!(
         value("DB_CHANNEL_BINDING", "disable").as_str(),
