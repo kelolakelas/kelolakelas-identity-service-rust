@@ -34,3 +34,15 @@ existing PostgreSQL tables, optional Redis permission cache and configured
 Resend endpoint. The existing platform factor key is required for decrypting
 previously enrolled factors. The Gateway checkout fixture exercises Go/Rust
 session and storage compatibility with disposable accounts.
+
+## Platform operations (KEL-257)
+
+The platform routes check the current assignment and factor version on every
+request. Configuration metadata comes from the Go catalog at
+`b38991a1c95295262061973f97867901958c135c`. The operator writes requested
+versions and reports. Only applied reports affect the existing policy readers.
+Use the Go migration and seed commands before starting the local service.
+
+Run `cargo run --locked --bin platform-admin -- --user-id UUID` to grant or
+recover access for an existing user. Each grant invalidates previous factors,
+challenges and platform sessions and requires fresh enrollment.

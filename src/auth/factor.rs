@@ -71,35 +71,44 @@ pub(super) async fn login(
 }
 
 pub(super) async fn me(State(auth): State<Auth>, headers: HeaderMap) -> Response {
+    match operator(&auth, &headers).await {
+        Ok(c) => success(json!({"user_id":c.user_id})),
+        Err(response) => response,
+    }
+}
+pub(super) async fn operator(auth: &Auth, headers: &HeaderMap) -> Result<Claims, Response> {
     let Some(raw) = headers
         .get("authorization")
         .and_then(|h| h.to_str().ok())
         .filter(|s| !s.is_empty())
     else {
-        return error(StatusCode::UNAUTHORIZED, "Authorization header required");
+        return Err(error(
+            StatusCode::UNAUTHORIZED,
+            "Authorization header required",
+        ));
     };
     let Some((_, token)) = raw
         .split_once(' ')
         .filter(|(s, _)| s.eq_ignore_ascii_case("bearer"))
     else {
-        return error(
+        return Err(error(
             StatusCode::UNAUTHORIZED,
             "Invalid Authorization header format",
-        );
+        ));
     };
     let Some(c) = Claims::verify(token, &auth.secret)
         .filter(|c| !c.platform_pending && (!c.is_platform_admin || c.platform_factor_version > 0))
     else {
-        return error(StatusCode::UNAUTHORIZED, "Invalid or expired token");
+        return Err(error(StatusCode::UNAUTHORIZED, "Invalid or expired token"));
     };
     let denied = || error(StatusCode::FORBIDDEN, "Platform access required");
     if !c.is_platform_admin {
-        return denied();
+        return Err(denied());
     }
-    match active(&auth, c.user_id, c.platform_factor_version).await {
-        Ok(true) => success(json!({"user_id":c.user_id})),
-        Ok(false) => denied(),
-        Err(()) => error(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE),
+    match active(auth, c.user_id, c.platform_factor_version).await {
+        Ok(true) => Ok(c),
+        Ok(false) => Err(denied()),
+        Err(()) => Err(error(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE)),
     }
 }
 

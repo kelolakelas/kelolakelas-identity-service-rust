@@ -270,7 +270,7 @@ impl Identity {
     }
 }
 
-fn parse_fee(text: &str) -> Option<(u32, u32)> {
+pub(crate) fn parse_fee(text: &str) -> Option<(u32, u32)> {
     let (bps, fixed) = text
         .strip_prefix("percent_bps=")?
         .split_once(",fixed_fee=")?;

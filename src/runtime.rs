@@ -244,3 +244,28 @@ pub async fn run() -> Result<(), &'static str> {
     .await
     .map_err(|_| "shutdown deadline exceeded")?
 }
+
+/// Explicit operator recovery invalidates both outstanding challenges and sessions.
+pub async fn grant_platform_admin(id: uuid::Uuid) -> Result<(), &'static str> {
+    let failed = |_| "platform grant failed";
+    let pool = PgPoolOptions::new()
+        .connect_with(config::database()?)
+        .await
+        .map_err(failed)?;
+    let mut tx = pool.begin().await.map_err(failed)?;
+    sqlx::query("SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR SHARE")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(failed)?;
+    sqlx::query("INSERT INTO platform_admin_assignments(user_id,is_active,enrollment_allowed,factor_version)
+        VALUES($1,true,true,1) ON CONFLICT(user_id) DO UPDATE SET is_active=true,factor_secret=NULL,
+        enrollment_allowed=true,factor_version=platform_admin_assignments.factor_version+1,updated_at=now()")
+        .bind(id).execute(&mut *tx).await.map_err(failed)?;
+    sqlx::query("DELETE FROM platform_factor_challenges WHERE user_id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+    tx.commit().await.map_err(failed)
+}
