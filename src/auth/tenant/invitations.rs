@@ -284,8 +284,28 @@ pub(super) async fn accept(
     State(auth): State<Auth>,
     headers: HeaderMap,
     payload: Payload<Acceptance>,
+) -> Response {
+    let response = match accept_existing(auth, headers, payload).await {
+        Ok(response) => response,
+        Err(Failure(status, message)) => {
+            let message = if status == StatusCode::INTERNAL_SERVER_ERROR {
+                "Unable to accept invitation"
+            } else {
+                message
+            };
+            reply(status, json!({"status":"error","message":message}))
+        }
+    };
+    ([("cache-control", "no-store")], response).into_response()
+}
+
+async fn accept_existing(
+    auth: Auth,
+    headers: HeaderMap,
+    payload: Payload<Acceptance>,
 ) -> Result<Response> {
-    let Json(data) = payload.map_err(|_| INVALID)?;
+    let Json(data) =
+        payload.map_err(|_| Failure(StatusCode::BAD_REQUEST, "Invitation token required"))?;
     if !text(&data.token, 255) {
         return Err(Failure(
             StatusCode::BAD_REQUEST,
