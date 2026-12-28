@@ -150,7 +150,58 @@ fn email(value: &str) -> Option<String> {
     }
     Some(email)
 }
-#[derive(Deserialize)]
+// Go reports all binding failures in declaration order. Never include submitted values.
+fn validation_error(payload: &str, fields: &[(&str, &str, Option<&str>)]) -> Option<Response> {
+    let mut failures = Vec::new();
+    for &(name, value, constraint) in fields {
+        let tag = if value.is_empty() {
+            Some("required")
+        } else {
+            constraint
+        };
+        if let Some(tag) = tag {
+            failures.push(format!(
+                "Key: '{payload}.{name}' Error:Field validation for '{name}' failed on the '{tag}' tag"
+            ));
+        }
+    }
+    (!failures.is_empty()).then(|| error(StatusCode::BAD_REQUEST, &failures.join("\n")))
+}
+
+fn name_limit(value: &str) -> Option<&'static str> {
+    (value.chars().count() > 255).then_some("max")
+}
+
+fn registration_fields<'a>(
+    email: &'a str,
+    valid_email: bool,
+    password: &'a str,
+    first_name: &'a str,
+    last_name: &'a str,
+    phone: Option<&'a str>,
+) -> Vec<(&'static str, &'a str, Option<&'static str>)> {
+    let mut fields = vec![
+        ("Email", email, (!valid_email).then_some("email")),
+        (
+            "Password",
+            password,
+            (password.chars().count() < 6).then_some("min"),
+        ),
+        ("FirstName", first_name, name_limit(first_name)),
+        ("LastName", last_name, name_limit(last_name)),
+    ];
+    if let Some(phone) = phone.filter(|s| !s.is_empty()) {
+        fields.push(("Phone", phone, phone_limit(Some(phone))));
+    }
+    fields
+}
+
+fn phone_limit(value: Option<&str>) -> Option<&'static str> {
+    value.filter(|s| s.chars().count() > 50).map(|_| "max")
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct Login {
     email: String,
     password: String,
@@ -174,7 +225,8 @@ async fn hash(password: String) -> Result<String, ()> {
         .map_err(|_| ())
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct Registration {
     email: String,
     password: String,
@@ -192,17 +244,19 @@ async fn register(
     let Ok(Json(input)) = payload else {
         return invalid();
     };
-    let Some(email) = email(&input.email) else {
-        return invalid();
-    };
-    if input.password.chars().count() < 6
-        || [&input.first_name, &input.last_name]
-            .iter()
-            .any(|s| s.is_empty() || s.chars().count() > 255)
-        || input.phone.as_ref().is_some_and(|s| s.chars().count() > 50)
-    {
-        return invalid();
+    let address = email(&input.email);
+    let fields = registration_fields(
+        &input.email,
+        address.is_some(),
+        &input.password,
+        &input.first_name,
+        &input.last_name,
+        input.phone.as_deref(),
+    );
+    if let Some(response) = validation_error("RegisterPayload", &fields) {
+        return response;
     }
+    let email = address.expect("validated email");
     if input.password.len() > 72 {
         return error(StatusCode::BAD_REQUEST, "Password exceeds 72 bytes");
     }
@@ -267,9 +321,21 @@ async fn authenticate(
 }
 
 async fn login(State(auth): State<Auth>, payload: Result<Json<Login>, JsonRejection>) -> Response {
-    let Some((email, password)) = credentials(payload) else {
+    let Ok(Json(input)) = payload else {
         return error(StatusCode::BAD_REQUEST, "Invalid login payload");
     };
+    let address = email(&input.email);
+    if let Some(response) = validation_error(
+        "LoginPayload",
+        &[
+            ("Email", &input.email, address.is_none().then_some("email")),
+            ("Password", &input.password, None),
+        ],
+    ) {
+        return response;
+    }
+    let email = address.expect("validated email");
+    let password = input.password;
     let unavailable = || error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to log in");
     let user = match authenticate(&auth, &email, password).await {
         Ok(Some(user)) => user,

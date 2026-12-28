@@ -34,7 +34,8 @@ fn unique(e: sqlx::Error) -> Failure {
         e.into()
     }
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 pub(super) struct Registration {
     email: String,
     password: String,
@@ -50,17 +51,32 @@ pub(super) async fn register(
     payload: Payload<Registration>,
 ) -> Result<Response> {
     let Json(data) = payload.map_err(|_| INVALID)?;
-    let address = email(&data.email).ok_or(INVALID)?;
-    if !text(&data.tenant_name, 255)
-        || !text(&data.first_name, 255)
-        || !text(&data.last_name, 255)
-        || data.password.chars().count() < 6
-        || data.password.len() > 72
-        || [&data.phone, &data.tenant_phone]
-            .iter()
-            .any(|v| v.as_ref().is_some_and(|s| s.chars().count() > 50))
-    {
-        return Err(INVALID);
+    let address = email(&data.email);
+    let mut fields = registration_fields(
+        &data.email,
+        address.is_some(),
+        &data.password,
+        &data.first_name,
+        &data.last_name,
+        data.phone.as_deref(),
+    );
+    fields.push((
+        "TenantName",
+        &data.tenant_name,
+        name_limit(&data.tenant_name),
+    ));
+    if let Some(phone) = data.tenant_phone.as_deref().filter(|s| !s.is_empty()) {
+        fields.push(("TenantPhone", phone, phone_limit(Some(phone))));
+    }
+    if let Some(response) = validation_error("RegisterTenantRequest", &fields) {
+        return Ok(response);
+    }
+    let address = address.ok_or(INVALID)?;
+    if data.password.len() > 72 {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "Password exceeds 72 bytes",
+        ));
     }
     let password = hash(data.password).await.map_err(|_| INVALID)?;
     let mut tx = auth.db.begin().await?;
