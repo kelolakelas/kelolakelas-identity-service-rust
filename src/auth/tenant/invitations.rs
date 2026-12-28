@@ -212,7 +212,8 @@ pub(super) async fn verify(
     Ok(response("Invitation is valid", json_row(row)?))
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 pub(super) struct Registration {
     token: String,
     first_name: String,
@@ -224,12 +225,20 @@ pub(super) async fn register(
     payload: Payload<Registration>,
 ) -> Result<Response> {
     let Json(data) = payload.map_err(|_| INVALID)?;
-    if !text(&data.token, 255)
-        || !text(&data.first_name, 255)
-        || !text(&data.last_name, 255)
-        || data.password.chars().count() < 6
-    {
-        return Err(INVALID);
+    if let Some(response) = validation_error(
+        "RegisterInvitedUserPayload",
+        &[
+            ("Token", &data.token, name_limit(&data.token)),
+            ("FirstName", &data.first_name, name_limit(&data.first_name)),
+            ("LastName", &data.last_name, name_limit(&data.last_name)),
+            (
+                "Password",
+                &data.password,
+                (data.password.chars().count() < 6).then_some("min"),
+            ),
+        ],
+    ) {
+        return Ok(response);
     }
     if data.password.len() > 72 {
         return Err(Failure(
