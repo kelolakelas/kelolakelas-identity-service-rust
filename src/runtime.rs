@@ -147,20 +147,24 @@ impl Health for LoggedHealth {
     }
 }
 
-async fn pool(options: sqlx::postgres::PgConnectOptions) -> Result<Arc<PgPool>, &'static str> {
+async fn pool(
+    options: sqlx::postgres::PgConnectOptions,
+    max_connections: u32,
+) -> Result<Arc<PgPool>, &'static str> {
     // SQLx has a lifetime and an open limit but no idle-count setting. A weak
     // reference avoids retaining the pool through its own release callback.
     let handle = Arc::new(OnceLock::<Weak<PgPool>>::new());
     let reference = handle.clone();
+    let max_idle = 10usize.min(max_connections as usize);
     let db = PgPoolOptions::new()
-        .max_connections(100)
+        .max_connections(max_connections)
         .idle_timeout(None)
         .max_lifetime(Duration::from_secs(3600))
         .after_release(move |_, _| {
             let keep = reference
                 .get()
                 .and_then(Weak::upgrade)
-                .is_some_and(|p| p.num_idle() < 10);
+                .is_some_and(|p| p.num_idle() < max_idle);
             Box::pin(async move { Ok(keep) })
         })
         .connect_with(options)
@@ -183,7 +187,7 @@ async fn stopped(mut stop: watch::Receiver<bool>) {
 
 pub async fn run() -> Result<(), &'static str> {
     let cfg = Config::load()?;
-    let database = pool(cfg.database).await?;
+    let database = pool(cfg.database, cfg.db_max_connections).await?;
     let routes = crate::rpc::routes((*database).clone(), cfg.require_tenant);
     let auth = crate::auth::routes((*database).clone(), cfg.cache.clone())?;
     let deps = Dependencies {

@@ -1,5 +1,5 @@
 use crate::limits::Limits;
-use sqlx::postgres::{PgConnectOptions, PgSslMode};
+use sqlx::postgres::PgConnectOptions;
 use std::{env, net::IpAddr, time::Duration};
 use url::Url;
 
@@ -9,6 +9,7 @@ pub(super) struct Config {
     pub limits: Limits,
     pub drain: Duration,
     pub database: PgConnectOptions,
+    pub db_max_connections: u32,
     pub cache: Option<redis::Client>,
 }
 
@@ -66,48 +67,74 @@ fn validate_email(raw: &str) -> Result<(), &'static str> {
     }
 }
 
-pub(super) fn database() -> Result<PgConnectOptions, &'static str> {
-    let raw = value("DATABASE_URL", "");
-    if !matches!(
-        value("DB_CHANNEL_BINDING", "disable").as_str(),
-        "disable" | "prefer" | "require"
-    ) {
+fn parse_pool_max_connections(raw: Option<&str>, default: u32) -> Result<u32, &'static str> {
+    match raw.map(str::trim) {
+        None | Some("") => Ok(default),
+        Some(value) => value
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n >= 1)
+            .ok_or("invalid DB_MAX_CONNECTIONS"),
+    }
+}
+
+struct DbEnv<'a> {
+    raw_url: &'a str,
+    ssl_mode: &'a str,
+    channel_binding: &'a str,
+    host: &'a str,
+    port: &'a str,
+    user: &'a str,
+    password: &'a str,
+    name: &'a str,
+}
+
+fn database_from(cfg: DbEnv<'_>) -> Result<PgConnectOptions, &'static str> {
+    if !matches!(cfg.channel_binding, "disable" | "prefer" | "require") {
         return Err("invalid DB_CHANNEL_BINDING");
     }
-    let options = if raw.is_empty() {
+    let options = if cfg.raw_url.is_empty() {
         PgConnectOptions::new()
-            .host(&value("DB_HOST", "localhost"))
-            .port(
-                value("DB_PORT", "5432")
-                    .parse()
-                    .map_err(|_| "invalid DB_PORT")?,
-            )
-            .username(&value("DB_USER", "postgres"))
-            .password(&value("DB_PASSWORD", "postgres"))
-            .database(&value("DB_NAME", "kelolakelas_identity"))
-            .ssl_mode(
-                value("DB_SSLMODE", "disable")
-                    .parse()
-                    .map_err(|_| "invalid DB_SSLMODE")?,
-            )
+            .host(cfg.host)
+            .port(cfg.port.parse().map_err(|_| "invalid DB_PORT")?)
+            .username(cfg.user)
+            .password(cfg.password)
+            .database(cfg.name)
+            .ssl_mode(cfg.ssl_mode.parse().map_err(|_| "invalid DB_SSLMODE")?)
     } else {
-        let url = Url::parse(&raw).map_err(|_| "invalid DATABASE_URL")?;
+        let url = Url::parse(cfg.raw_url).map_err(|_| "invalid DATABASE_URL")?;
         if !matches!(url.scheme(), "postgres" | "postgresql")
             || url.host().is_none()
             || url.path().is_empty()
         {
             return Err("invalid DATABASE_URL");
         }
-        raw.parse::<PgConnectOptions>()
+        cfg.raw_url
+            .parse::<PgConnectOptions>()
             .map_err(|_| "invalid DATABASE_URL")?
     };
-    if !matches!(
-        options.get_ssl_mode(),
-        PgSslMode::Disable | PgSslMode::Prefer
-    ) {
-        return Err("PostgreSQL TLS is unavailable in the local runtime");
-    }
     Ok(options.options([("timezone", "UTC")]))
+}
+
+pub(super) fn database() -> Result<PgConnectOptions, &'static str> {
+    let raw_url = value("DATABASE_URL", "");
+    let ssl_mode = value("DB_SSLMODE", "disable");
+    let channel_binding = value("DB_CHANNEL_BINDING", "disable");
+    let host = value("DB_HOST", "localhost");
+    let port = value("DB_PORT", "5432");
+    let user = value("DB_USER", "postgres");
+    let password = value("DB_PASSWORD", "postgres");
+    let name = value("DB_NAME", "kelolakelas_identity");
+    database_from(DbEnv {
+        raw_url: &raw_url,
+        ssl_mode: &ssl_mode,
+        channel_binding: &channel_binding,
+        host: &host,
+        port: &port,
+        user: &user,
+        password: &password,
+        name: &name,
+    })
 }
 
 fn cache() -> Result<Option<redis::Client>, &'static str> {
@@ -177,6 +204,10 @@ impl Config {
             },
             drain: seconds("SERVER_SHUTDOWN_TIMEOUT_SECONDS", 15),
             database: database()?,
+            db_max_connections: parse_pool_max_connections(
+                env::var("DB_MAX_CONNECTIONS").ok().as_deref(),
+                100,
+            )?,
             cache: cache()?,
         })
     }
@@ -207,5 +238,50 @@ mod tests {
         ] {
             assert!(validate_email(raw).is_err(), "{raw}")
         }
+    }
+
+    #[test]
+    fn database_allows_tls_sslmode() {
+        let opts = database_from(DbEnv {
+            raw_url: "",
+            ssl_mode: "require",
+            channel_binding: "disable",
+            host: "db.example.test",
+            port: "5432",
+            user: "identity_app",
+            password: "secret",
+            name: "kelolakelas_identity",
+        })
+        .expect("sslmode=require should be accepted");
+        assert!(matches!(
+            opts.get_ssl_mode(),
+            sqlx::postgres::PgSslMode::Require
+        ));
+
+        let url_opts = database_from(DbEnv {
+            raw_url: "postgres://identity_app:secret@db.example.test:5432/kelolakelas_identity?sslmode=require",
+            ssl_mode: "disable",
+            channel_binding: "disable",
+            host: "localhost",
+            port: "5432",
+            user: "postgres",
+            password: "postgres",
+            name: "kelolakelas_identity",
+        })
+        .expect("DATABASE_URL with sslmode=require should be accepted");
+        assert!(matches!(
+            url_opts.get_ssl_mode(),
+            sqlx::postgres::PgSslMode::Require
+        ));
+    }
+
+    #[test]
+    fn pool_max_connections_parsing() {
+        assert_eq!(parse_pool_max_connections(None, 100), Ok(100));
+        assert_eq!(parse_pool_max_connections(Some(""), 100), Ok(100));
+        assert_eq!(parse_pool_max_connections(Some("10"), 100), Ok(10));
+        assert!(parse_pool_max_connections(Some("0"), 100).is_err());
+        assert!(parse_pool_max_connections(Some("-1"), 100).is_err());
+        assert!(parse_pool_max_connections(Some("abc"), 100).is_err());
     }
 }
