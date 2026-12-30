@@ -115,14 +115,25 @@ struct DeviceSession {
     tenant_id: Option<Uuid>,
 }
 
+pub(super) fn credential_ok_any(
+    expected: Option<digest::Digest>,
+    previous: Option<digest::Digest>,
+    provided: &[u8],
+) -> bool {
+    credential_ok(expected, provided) || credential_ok(previous, provided)
+}
+
 async fn authenticate_device_session(
     conn: &mut PgConnection,
     auth: &Auth,
     headers: &HeaderMap,
 ) -> Result<DeviceSession, Response> {
-    let Some(claims) = Claims::verify(bearer(headers), &auth.secret)
-        .filter(|c| !c.user_id.is_nil() && c.iat.is_some())
-    else {
+    let Some(claims) = Claims::verify_any(
+        bearer(headers),
+        &auth.secret,
+        auth.previous_secret.as_deref(),
+    )
+    .filter(|c| !c.user_id.is_nil() && c.iat.is_some()) else {
         return Err(no_store(error(
             StatusCode::UNAUTHORIZED,
             "Invalid or expired session",
@@ -459,7 +470,11 @@ fn require_internal(auth: &Auth, headers: &HeaderMap) -> Result<(), Response> {
         .get(INTERNAL_CREDENTIAL)
         .map(|v| v.as_bytes())
         .unwrap_or_default();
-    if credential_ok(auth.internal_credential, provided) {
+    if credential_ok_any(
+        auth.internal_credential,
+        auth.previous_internal_credential,
+        provided,
+    ) {
         Ok(())
     } else {
         Err(no_store(error(
@@ -670,6 +685,10 @@ mod tests {
         assert!(!credential_ok(expected, b"wrong-secret-cred"));
         assert!(!credential_ok(expected, b""));
         assert!(!credential_ok(None, b"super-secret-cred"));
+        let prev = Some(digest::digest(&digest::SHA256, b"previous-secret-cred"));
+        assert!(credential_ok_any(expected, prev, b"super-secret-cred"));
+        assert!(credential_ok_any(expected, prev, b"previous-secret-cred"));
+        assert!(!credential_ok_any(expected, prev, b"wrong-secret-cred"));
     }
 
     #[test]

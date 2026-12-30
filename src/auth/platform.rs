@@ -7,6 +7,7 @@ use axum::{
 use std::collections::HashMap;
 mod config;
 mod creator;
+mod secrets;
 type Result<T> = std::result::Result<T, Failure>;
 #[derive(Clone, Copy, Debug)]
 struct Failure(StatusCode, &'static str);
@@ -31,6 +32,10 @@ pub(super) fn routes(auth: Auth) -> Router<Auth> {
             post(config::version),
         )
         .route("/configurations/reports", post(config::report))
+        .route("/secrets", get(secrets::inventory))
+        .route("/secrets/{secret_key}/rotations", post(secrets::rotate))
+        .route("/secrets/{secret_key}/rollback", post(secrets::rollback))
+        .route("/secrets/rotations/{id}/reports", post(secrets::report))
         .route("/registration-policy", get(read))
         .route("/registration-policy/open", post(change))
         .route("/registration-policy/close", post(change))

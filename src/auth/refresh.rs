@@ -420,9 +420,12 @@ pub(super) async fn logout(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let Some(claims) = Claims::verify(bearer(&headers), &auth.secret)
-        .filter(|c| !c.user_id.is_nil() && c.iat.is_some() && !c.platform_pending)
-    else {
+    let Some(claims) = Claims::verify_any(
+        bearer(&headers),
+        &auth.secret,
+        auth.previous_secret.as_deref(),
+    )
+    .filter(|c| !c.user_id.is_nil() && c.iat.is_some() && !c.platform_pending) else {
         return invalid_session();
     };
     let req = if body.iter().all(|b| b.is_ascii_whitespace()) {
@@ -491,9 +494,12 @@ pub(super) async fn logout(
 }
 
 pub(super) async fn me(State(auth): State<Auth>, headers: HeaderMap) -> Response {
-    let Some(claims) = Claims::verify(bearer(&headers), &auth.secret)
-        .filter(|c| !c.user_id.is_nil() && c.iat.is_some() && !c.platform_pending)
-    else {
+    let Some(claims) = Claims::verify_any(
+        bearer(&headers),
+        &auth.secret,
+        auth.previous_secret.as_deref(),
+    )
+    .filter(|c| !c.user_id.is_nil() && c.iat.is_some() && !c.platform_pending) else {
         return invalid_session();
     };
     let user = sqlx::query(

@@ -88,9 +88,13 @@ fn created(message: &str, data: Value) -> Response {
 }
 
 fn principal(auth: &Auth, headers: &HeaderMap) -> Result<Claims> {
-    let claims = Claims::verify(bearer(headers), &auth.secret)
-        .filter(|c| !c.user_id.is_nil() && c.iat.is_some() && c.exp.is_some())
-        .ok_or(SESSION)?;
+    let claims = Claims::verify_any(
+        bearer(headers),
+        &auth.secret,
+        auth.previous_secret.as_deref(),
+    )
+    .filter(|c| !c.user_id.is_nil() && c.iat.is_some() && c.exp.is_some())
+    .ok_or(SESSION)?;
     if claims.is_parent || claims.is_platform_admin || claims.platform_pending {
         return Err(DENIED);
     }

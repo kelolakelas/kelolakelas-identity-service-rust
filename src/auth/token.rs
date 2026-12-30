@@ -75,6 +75,13 @@ impl Claims {
         let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), value.as_bytes());
         (format!("{value}.{}", BASE64.encode(tag.as_ref())), exp)
     }
+    pub fn verify_any(raw: &str, key: &[u8], previous: Option<&[u8]>) -> Option<Self> {
+        Self::verify(raw, key).or_else(|| {
+            previous
+                .filter(|prev| !prev.is_empty() && *prev != key)
+                .and_then(|prev| Self::verify(raw, prev))
+        })
+    }
     pub fn verify(raw: &str, key: &[u8]) -> Option<Self> {
         let (value, signature) = raw.rsplit_once('.')?;
         let (header, body) = value.split_once('.')?;
@@ -120,6 +127,20 @@ mod tests {
         assert!(claims.valid_after(Some(boundary)));
         assert!(!claims.valid_after(Some(boundary + time::Duration::seconds(1))));
         assert!(Claims::verify(&token, b"other").is_none());
+    }
+
+    #[test]
+    fn verify_any_accepts_primary_or_previous_only() {
+        let primary = b"new-jwt-secret";
+        let previous = b"old-jwt-secret";
+        let token_new = Claims::new(Uuid::new_v4(), "new@example.test").sign(primary, None);
+        let token_old = Claims::new(Uuid::new_v4(), "old@example.test").sign(previous, None);
+        let token_bad = Claims::new(Uuid::new_v4(), "bad@example.test").sign(b"other", None);
+
+        assert!(Claims::verify_any(&token_new, primary, Some(previous)).is_some());
+        assert!(Claims::verify_any(&token_old, primary, Some(previous)).is_some());
+        assert!(Claims::verify_any(&token_old, primary, None).is_none());
+        assert!(Claims::verify_any(&token_bad, primary, Some(previous)).is_none());
     }
 
     #[test]
