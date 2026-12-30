@@ -27,9 +27,22 @@ struct DeleteRequest {
 
 #[derive(Deserialize)]
 pub(super) struct QueryRequest {
+    #[serde(default)]
     user_ids: Vec<Uuid>,
     #[serde(default)]
     tenant_id: Option<Uuid>,
+    #[serde(default)]
+    permission: Option<String>,
+    #[serde(default)]
+    exclude_user_id: Option<Uuid>,
+}
+
+fn allowed_push_permission(raw: &str) -> Option<&'static str> {
+    match raw.trim() {
+        "chat:manage" => Some("chat:manage"),
+        "report:read" => Some("report:read"),
+        _ => None,
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -467,34 +480,82 @@ pub(super) async fn internal_query(
     let Ok(Json(input)) = payload else {
         return no_store(error(StatusCode::BAD_REQUEST, "Invalid query payload"));
     };
-    if input.user_ids.is_empty()
-        || input.user_ids.len() > MAX_BATCH_ITEMS
-        || input.user_ids.iter().any(Uuid::is_nil)
-        || input.tenant_id.is_some_and(|id| id.is_nil())
+    if input.tenant_id.is_some_and(|id| id.is_nil())
+        || input.exclude_user_id.is_some_and(|id| id.is_nil())
     {
         return no_store(error(
             StatusCode::BAD_REQUEST,
-            "Valid user_ids (1..=200) and optional non-nil tenant_id required",
+            "Invalid tenant_id or exclude_user_id",
         ));
     }
 
-    let rows = sqlx::query(
-        "SELECT d.id, d.user_id, d.session_id, d.tenant_id, d.platform, d.provider, d.token, d.app_version, u.is_parent
-         FROM user_device_tokens d
-         JOIN auth_sessions s ON s.id=d.session_id
-         JOIN users u ON u.id=d.user_id
-         WHERE d.user_id = ANY($1)
-           AND d.revoked_at IS NULL
-           AND s.revoked_at IS NULL
-           AND s.expires_at > clock_timestamp()
-           AND u.deleted_at IS NULL
-           AND ($2::uuid IS NULL OR u.is_parent = true OR d.tenant_id = $2)
-         ORDER BY d.last_seen_at DESC, d.id",
-    )
-    .bind(&input.user_ids)
-    .bind(input.tenant_id)
-    .fetch_all(&auth.db)
-    .await;
+    let rows = if !input.user_ids.is_empty() {
+        if input.user_ids.len() > MAX_BATCH_ITEMS || input.user_ids.iter().any(Uuid::is_nil) {
+            return no_store(error(
+                StatusCode::BAD_REQUEST,
+                "Valid user_ids (1..=200) required",
+            ));
+        }
+        sqlx::query(
+            "SELECT d.id, d.user_id, d.session_id, d.tenant_id, d.platform, d.provider, d.token, d.app_version, u.is_parent
+             FROM user_device_tokens d
+             JOIN auth_sessions s ON s.id=d.session_id
+             JOIN users u ON u.id=d.user_id
+             WHERE d.user_id = ANY($1)
+               AND d.revoked_at IS NULL
+               AND s.revoked_at IS NULL
+               AND s.expires_at > clock_timestamp()
+               AND u.deleted_at IS NULL
+               AND ($2::uuid IS NULL OR u.is_parent = true OR d.tenant_id = $2)
+               AND ($3::uuid IS NULL OR d.user_id <> $3)
+             ORDER BY d.last_seen_at DESC, d.id",
+        )
+        .bind(&input.user_ids)
+        .bind(input.tenant_id)
+        .bind(input.exclude_user_id)
+        .fetch_all(&auth.db)
+        .await
+    } else if let (Some(tenant_id), Some(permission)) = (
+        input.tenant_id,
+        input
+            .permission
+            .as_deref()
+            .and_then(allowed_push_permission),
+    ) {
+        sqlx::query(
+            "SELECT DISTINCT ON (d.id)
+                    d.id, d.user_id, d.session_id, d.tenant_id, d.platform, d.provider, d.token, d.app_version, u.is_parent
+             FROM user_device_tokens d
+             JOIN auth_sessions s ON s.id = d.session_id
+             JOIN users u ON u.id = d.user_id
+             JOIN tenant_members tm ON tm.user_id = d.user_id AND tm.tenant_id = $1
+             JOIN roles r ON r.id = tm.role_id
+             JOIN role_permissions rp ON rp.role_id = r.id
+             JOIN permissions p ON p.id = rp.permission_id
+             WHERE d.revoked_at IS NULL
+               AND d.tenant_id = $1
+               AND s.revoked_at IS NULL
+               AND s.expires_at > clock_timestamp()
+               AND u.deleted_at IS NULL
+               AND u.is_parent = false
+               AND tm.is_active = true
+               AND tm.deleted_at IS NULL
+               AND (r.tenant_id IS NULL OR r.tenant_id = tm.tenant_id)
+               AND p.name = $2
+               AND ($3::uuid IS NULL OR d.user_id <> $3)
+             ORDER BY d.id, d.last_seen_at DESC",
+        )
+        .bind(tenant_id)
+        .bind(permission)
+        .bind(input.exclude_user_id)
+        .fetch_all(&auth.db)
+        .await
+    } else {
+        return no_store(error(
+            StatusCode::BAD_REQUEST,
+            "Provide user_ids (1..=200) or tenant_id with allowed permission",
+        ));
+    };
     let Ok(rows) = rows else {
         return no_store(error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -609,5 +670,16 @@ mod tests {
         assert!(!credential_ok(expected, b"wrong-secret-cred"));
         assert!(!credential_ok(expected, b""));
         assert!(!credential_ok(None, b"super-secret-cred"));
+    }
+
+    #[test]
+    fn push_permission_allowlist_accepts_only_chat_scopes() {
+        assert_eq!(allowed_push_permission("chat:manage"), Some("chat:manage"));
+        assert_eq!(
+            allowed_push_permission(" report:read "),
+            Some("report:read")
+        );
+        assert_eq!(allowed_push_permission("billing:read"), None);
+        assert_eq!(allowed_push_permission("*"), None);
     }
 }
