@@ -132,3 +132,22 @@ async fn consume(auth: &Auth, token: &str, password: &str) -> Result<bool, sqlx:
     tx.commit().await?;
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_hash_is_deterministic_sha256_hex() {
+        let h1 = token_hash("abc");
+        let h2 = token_hash("abc");
+        let h3 = token_hash("abd");
+        assert_eq!(h1.len(), 64);
+        assert_eq!(h1, h2);
+        assert_ne!(h1, h3);
+        assert_eq!(
+            h1,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}
