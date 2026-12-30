@@ -128,6 +128,7 @@ async fn consume(auth: &Auth, token: &str, password: &str) -> Result<bool, sqlx:
         .bind(token)
         .execute(&mut *tx)
         .await?;
+    refresh::revoke_all_for_user(&mut tx, id).await?;
     tx.commit().await?;
     Ok(true)
 }

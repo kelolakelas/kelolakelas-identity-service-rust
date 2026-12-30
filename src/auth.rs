@@ -1,5 +1,6 @@
 mod factor;
 mod platform;
+mod refresh;
 mod reset;
 mod sessions;
 mod tenant;
@@ -30,6 +31,8 @@ struct Auth {
     threshold: i64,
     lockout: i64,
     reset_ttl: i64,
+    access_ttl_secs: i64,
+    refresh_ttl_days: i64,
     http: reqwest::Client,
     app_url: String,
     resend: String,
@@ -65,6 +68,14 @@ pub fn routes(db: PgPool, cache: Option<redis::Client>) -> Result<Router, &'stat
         threshold: number("LOGIN_FAILURE_THRESHOLD", "5")?,
         lockout: number("LOGIN_LOCKOUT_MINUTES", "15")?,
         reset_ttl: number("PASSWORD_RESET_TTL_MINUTES", "60")?,
+        access_ttl_secs: number("ACCESS_TOKEN_TTL_SECONDS", "86400")
+            .ok()
+            .filter(|n| (60..=86400).contains(n))
+            .ok_or("invalid ACCESS_TOKEN_TTL_SECONDS")?,
+        refresh_ttl_days: number("REFRESH_TOKEN_TTL_DAYS", "30")
+            .ok()
+            .filter(|n| (1..=365).contains(n))
+            .ok_or("invalid REFRESH_TOKEN_TTL_DAYS")?,
         app_url: setting("APP_URL", "http://localhost:3000")
             .trim_end_matches('/')
             .into(),
@@ -86,6 +97,9 @@ pub fn routes(db: PgPool, cache: Option<redis::Client>) -> Result<Router, &'stat
                 .nest("/platform", platform::routes(auth.clone()))
                 .route("/auth/register", post(register))
                 .route("/auth/login", post(login))
+                .route("/auth/refresh", post(refresh::refresh))
+                .route("/auth/logout", post(refresh::logout))
+                .route("/auth/me", get(refresh::me))
                 .route("/auth/memberships", get(sessions::list))
                 .route("/auth/tenant", post(sessions::switch))
                 .route("/internal/session/check", get(sessions::check))
@@ -205,6 +219,7 @@ fn phone_limit(value: Option<&str>) -> Option<&'static str> {
 struct Login {
     email: String,
     password: String,
+    device_label: Option<String>,
 }
 fn credentials(payload: Result<Json<Login>, JsonRejection>) -> Option<(String, String)> {
     let Json(input) = payload.ok()?;
@@ -363,14 +378,44 @@ async fn login(State(auth): State<Auth>, payload: Result<Json<Login>, JsonReject
         }
     }
     let tenant = claims.tenant_id;
-    let token = claims.sign(&auth.secret, user.get("session_valid_after"));
-    reply(
-        StatusCode::OK,
-        json!({"status":"success","message":"Logged in successfully","data":{
-            "token":token,"tenant_id":tenant,"user":{"id":id,"email":user.get::<String,_>("email"),"first_name":user.get::<String,_>("first_name"),
-            "last_name":user.get::<String,_>("last_name"),"is_parent":user.get::<bool,_>("is_parent"),"tenant_id":tenant}
-        }}),
+    let role = claims.role_id;
+    let member = claims.member_id;
+    let boundary: Option<OffsetDateTime> = user.get("session_valid_after");
+    let Ok(mut conn) = auth.db.acquire().await else {
+        return unavailable();
+    };
+    let Ok((session_id, refresh_token, refresh_expires_at)) = refresh::issue_session(
+        &mut conn,
+        id,
+        tenant,
+        role,
+        member,
+        input.device_label.as_deref(),
+        auth.refresh_ttl_days,
     )
+    .await
+    else {
+        return unavailable();
+    };
+    claims.sid = Some(session_id);
+    let (token, access_exp) = claims.sign_with_ttl(&auth.secret, boundary, auth.access_ttl_secs);
+    (
+        [("cache-control", "no-store")],
+        reply(
+            StatusCode::OK,
+            json!({"status":"success","message":"Logged in successfully","data":{
+                "token":token,
+                "tenant_id":tenant,
+                "session_id":session_id,
+                "refresh_token":refresh_token,
+                "access_expires_at":refresh::format_unix_rfc3339(access_exp),
+                "refresh_expires_at":refresh::format_rfc3339(refresh_expires_at),
+                "user":{"id":id,"email":user.get::<String,_>("email"),"first_name":user.get::<String,_>("first_name"),
+                "last_name":user.get::<String,_>("last_name"),"is_parent":user.get::<bool,_>("is_parent"),"tenant_id":tenant}
+            }}),
+        ),
+    )
+        .into_response()
 }
 
 async fn cache_permissions(auth: &Auth, tenant: Uuid, role: Uuid) {
