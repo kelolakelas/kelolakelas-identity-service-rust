@@ -28,8 +28,8 @@ pub(super) async fn check(State(auth): State<Auth>, headers: HeaderMap) -> Statu
     else {
         return StatusCode::UNAUTHORIZED;
     };
-    let Some(claims) =
-        Claims::verify(raw, &auth.secret).filter(|c| !c.user_id.is_nil() && c.iat.is_some())
+    let Some(claims) = Claims::verify_any(raw, &auth.secret, auth.previous_secret.as_deref())
+        .filter(|c| !c.user_id.is_nil() && c.iat.is_some())
     else {
         return StatusCode::UNAUTHORIZED;
     };
@@ -87,9 +87,12 @@ pub(super) async fn switch(
     memberships(&auth, &headers, tenant).await
 }
 async fn memberships(auth: &Auth, headers: &HeaderMap, tenant: Option<Uuid>) -> Response {
-    let Some(c) = Claims::verify(bearer(headers), &auth.secret)
-        .filter(|c| !c.user_id.is_nil() && c.iat.is_some())
-    else {
+    let Some(c) = Claims::verify_any(
+        bearer(headers),
+        &auth.secret,
+        auth.previous_secret.as_deref(),
+    )
+    .filter(|c| !c.user_id.is_nil() && c.iat.is_some()) else {
         return invalid();
     };
     if c.is_parent || c.is_platform_admin || c.platform_pending {

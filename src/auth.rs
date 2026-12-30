@@ -27,6 +27,7 @@ struct Auth {
     db: PgPool,
     cache: Option<redis::Client>,
     secret: Arc<[u8]>,
+    previous_secret: Option<Arc<[u8]>>,
     factor_key: Arc<[u8]>,
     dummy: Arc<str>,
     threshold: i64,
@@ -40,6 +41,7 @@ struct Auth {
     api_key: String,
     from: String,
     internal_credential: Option<ring::digest::Digest>,
+    previous_internal_credential: Option<ring::digest::Digest>,
 }
 fn setting(key: &str, default: &str) -> String {
     env::var(key)
@@ -55,10 +57,16 @@ pub fn routes(db: PgPool, cache: Option<redis::Client>) -> Result<Router, &'stat
     };
     let internal_raw = setting("INTERNAL_SERVICE_CREDENTIAL", "");
     let internal_raw = internal_raw.trim();
+    let prev_internal_raw = setting("INTERNAL_SERVICE_CREDENTIAL_PREVIOUS", "");
+    let prev_internal_raw = prev_internal_raw.trim();
+    let prev_jwt_raw = setting("JWT_SECRET_PREVIOUS", "");
+    let prev_jwt_trimmed = prev_jwt_raw.trim();
     let auth = Auth {
         db,
         cache,
         secret: setting("JWT_SECRET", "").into_bytes().into(),
+        previous_secret: (!prev_jwt_trimmed.is_empty())
+            .then(|| prev_jwt_trimmed.as_bytes().to_vec().into()),
         factor_key: data_encoding::HEXLOWER_PERMISSIVE
             .decode(setting("PLATFORM_FACTOR_KEY", "").as_bytes())
             .map_err(|_| "invalid factor key")?
@@ -90,6 +98,8 @@ pub fn routes(db: PgPool, cache: Option<redis::Client>) -> Result<Router, &'stat
         from: setting("RESEND_FROM_EMAIL", ""),
         internal_credential: (!internal_raw.is_empty())
             .then(|| ring::digest::digest(&ring::digest::SHA256, internal_raw.as_bytes())),
+        previous_internal_credential: (!prev_internal_raw.is_empty())
+            .then(|| ring::digest::digest(&ring::digest::SHA256, prev_internal_raw.as_bytes())),
         http: reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())

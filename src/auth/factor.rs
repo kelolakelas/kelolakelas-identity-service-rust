@@ -96,7 +96,7 @@ pub(super) async fn operator(auth: &Auth, headers: &HeaderMap) -> Result<Claims,
             "Invalid Authorization header format",
         ));
     };
-    let Some(c) = Claims::verify(token, &auth.secret)
+    let Some(c) = Claims::verify_any(token, &auth.secret, auth.previous_secret.as_deref())
         .filter(|c| !c.platform_pending && (!c.is_platform_admin || c.platform_factor_version > 0))
     else {
         return Err(error(StatusCode::UNAUTHORIZED, "Invalid or expired token"));
@@ -184,8 +184,12 @@ fn valid_code(secret: &[u8], code: &str) -> bool {
 }
 
 fn pending(auth: &Auth, headers: &HeaderMap) -> Option<Claims> {
-    Claims::verify(bearer(headers), &auth.secret)
-        .filter(|c| c.platform_pending && !c.is_platform_admin && !c.user_id.is_nil())
+    Claims::verify_any(
+        bearer(headers),
+        &auth.secret,
+        auth.previous_secret.as_deref(),
+    )
+    .filter(|c| c.platform_pending && !c.is_platform_admin && !c.user_id.is_nil())
 }
 async fn locked(
     auth: &Auth,
