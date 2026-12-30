@@ -52,7 +52,14 @@ pub(super) async fn check(State(auth): State<Auth>, headers: HeaderMap) -> Statu
             Err(()) => return StatusCode::SERVICE_UNAVAILABLE,
         }
     }
-    StatusCode::NO_CONTENT
+    let Ok(mut conn) = auth.db.acquire().await else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    match refresh::session_active(&mut conn, claims.user_id, claims.sid).await {
+        Ok(true) => StatusCode::NO_CONTENT,
+        Ok(false) => StatusCode::UNAUTHORIZED,
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+    }
 }
 
 pub(super) async fn list(State(auth): State<Auth>, headers: HeaderMap) -> Response {
@@ -108,6 +115,11 @@ async fn memberships(auth: &Auth, headers: &HeaderMap, tenant: Option<Uuid>) -> 
     if user.get::<bool, _>("is_parent") {
         return forbidden();
     }
+    match refresh::session_active(&mut tx, c.user_id, c.sid).await {
+        Ok(true) => (),
+        Ok(false) => return invalid(),
+        Err(_) => return unavailable(),
+    }
     let mut query=QueryBuilder::new("SELECT tm.tenant_id,t.name AS tenant_name,tm.id AS member_id,tm.role_id,r.name AS role_name
         FROM tenant_members tm JOIN tenants t ON t.id=tm.tenant_id JOIN roles r ON r.id=tm.role_id
         WHERE tm.is_active AND tm.deleted_at IS NULL AND t.status='active' AND t.deleted_at IS NULL
@@ -134,7 +146,31 @@ async fn memberships(auth: &Auth, headers: &HeaderMap, tenant: Option<Uuid>) -> 
         claims.member_id = row.get("member_id");
         claims.tenant_id = row.get("tenant_id");
         claims.role_id = row.get("role_id");
-        json!({"token":claims.sign(&auth.secret,boundary),"membership":choices[0]})
+        claims.sid = c.sid;
+        if let Some(sid) = c.sid
+            && sqlx::query(
+                "UPDATE auth_sessions SET tenant_id=$1,role_id=$2,member_id=$3,updated_at=now()
+                 WHERE id=$4 AND user_id=$5 AND revoked_at IS NULL",
+            )
+            .bind(claims.tenant_id)
+            .bind(claims.role_id)
+            .bind(claims.member_id)
+            .bind(sid)
+            .bind(c.user_id)
+            .execute(&mut *tx)
+            .await
+            .is_err()
+        {
+            return unavailable();
+        }
+        let (token, access_exp) =
+            claims.sign_with_ttl(&auth.secret, boundary, auth.access_ttl_secs);
+        json!({
+            "token": token,
+            "session_id": c.sid,
+            "access_expires_at": refresh::format_unix_rfc3339(access_exp),
+            "membership": choices[0]
+        })
     } else {
         json!(choices)
     };

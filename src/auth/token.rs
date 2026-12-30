@@ -22,6 +22,8 @@ pub(super) struct Claims {
     pub platform_pending: bool,
     #[serde(skip_serializing_if = "is_zero")]
     pub platform_pending_version: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sid: Option<Uuid>,
     #[serde(deserialize_with = "numeric_date")]
     pub iat: Option<i64>,
     #[serde(deserialize_with = "numeric_date")]
@@ -51,18 +53,27 @@ impl Claims {
             ..Self::default()
         }
     }
-    pub fn sign(mut self, key: &[u8], boundary: Option<OffsetDateTime>) -> String {
+    pub fn sign(self, key: &[u8], boundary: Option<OffsetDateTime>) -> String {
+        self.sign_with_ttl(key, boundary, 86400).0
+    }
+    pub fn sign_with_ttl(
+        mut self,
+        key: &[u8],
+        boundary: Option<OffsetDateTime>,
+        ttl_secs: i64,
+    ) -> (String, i64) {
         let now = OffsetDateTime::now_utc().unix_timestamp();
         let issued = boundary.map_or(now, |t| t.unix_timestamp().max(now));
+        let exp = issued + if self.platform_pending { 300 } else { ttl_secs };
         self.iat = Some(issued);
-        self.exp = Some(issued + if self.platform_pending { 300 } else { 86400 });
+        self.exp = Some(exp);
         let value = format!(
             "{}.{}",
             BASE64.encode(br#"{"alg":"HS256","typ":"JWT"}"#),
             BASE64.encode(serde_json::to_vec(&self).expect("JWT claims serialize"))
         );
         let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), value.as_bytes());
-        format!("{value}.{}", BASE64.encode(tag.as_ref()))
+        (format!("{value}.{}", BASE64.encode(tag.as_ref())), exp)
     }
     pub fn verify(raw: &str, key: &[u8]) -> Option<Self> {
         let (value, signature) = raw.rsplit_once('.')?;
@@ -109,5 +120,24 @@ mod tests {
         assert!(claims.valid_after(Some(boundary)));
         assert!(!claims.valid_after(Some(boundary + time::Duration::seconds(1))));
         assert!(Claims::verify(&token, b"other").is_none());
+    }
+
+    #[test]
+    fn sid_claim_and_custom_ttl_round_trip() {
+        let key = b"test-fixture";
+        let sid = Uuid::new_v4();
+        let mut claims = Claims::new(Uuid::new_v4(), "parent@example.test");
+        claims.is_parent = true;
+        claims.sid = Some(sid);
+        let (token, exp) = claims.sign_with_ttl(key, None, 900);
+        let parsed = Claims::verify(&token, key).unwrap();
+        assert_eq!(parsed.sid, Some(sid));
+        assert_eq!(parsed.exp, Some(exp));
+        assert_eq!(exp - parsed.iat.unwrap(), 900);
+
+        // Legacy tokens without sid remain valid.
+        let legacy = Claims::new(Uuid::new_v4(), "legacy@example.test").sign(key, None);
+        let parsed_legacy = Claims::verify(&legacy, key).unwrap();
+        assert_eq!(parsed_legacy.sid, None);
     }
 }

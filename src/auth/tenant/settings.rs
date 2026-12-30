@@ -120,16 +120,41 @@ pub(super) async fn register(
     .await?;
     let member = grant(&mut tx, id, user_id, role).await?;
     let info = tenant(&mut tx, id).await?;
+    let (session_id, refresh_token, refresh_expires_at) = refresh::issue_session(
+        &mut tx,
+        user_id,
+        id,
+        role,
+        member,
+        None,
+        auth.refresh_ttl_days,
+    )
+    .await?;
     tx.commit().await?;
     let mut claims = Claims::new(user_id, &address);
     claims.tenant_id = id;
     claims.role_id = role;
     claims.member_id = member;
+    claims.sid = Some(session_id);
+    let (token, access_exp) = claims.sign_with_ttl(&auth.secret, None, auth.access_ttl_secs);
     cache_permissions(&auth, id, role).await;
-    Ok(created(
-        "Tenant and user registered successfully",
-        json!({"token":claims.sign(&auth.secret,None),"user":user,"tenant":info,"tenant_id":id}),
-    ))
+    Ok((
+        [("cache-control", "no-store")],
+        created(
+            "Tenant and user registered successfully",
+            json!({
+                "token": token,
+                "user": user,
+                "tenant": info,
+                "tenant_id": id,
+                "session_id": session_id,
+                "refresh_token": refresh_token,
+                "access_expires_at": refresh::format_unix_rfc3339(access_exp),
+                "refresh_expires_at": refresh::format_rfc3339(refresh_expires_at)
+            }),
+        ),
+    )
+        .into_response())
 }
 
 pub(super) async fn public(State(auth): State<Auth>, Path(id): Path<String>) -> Result<Response> {
