@@ -148,7 +148,7 @@ async fn memberships(auth: &Auth, headers: &HeaderMap, tenant: Option<Uuid>) -> 
         claims.role_id = row.get("role_id");
         claims.sid = c.sid;
         if let Some(sid) = c.sid
-            && sqlx::query(
+            && (sqlx::query(
                 "UPDATE auth_sessions SET tenant_id=$1,role_id=$2,member_id=$3,updated_at=now()
                  WHERE id=$4 AND user_id=$5 AND revoked_at IS NULL",
             )
@@ -160,6 +160,16 @@ async fn memberships(auth: &Auth, headers: &HeaderMap, tenant: Option<Uuid>) -> 
             .execute(&mut *tx)
             .await
             .is_err()
+                || sqlx::query(
+                    "UPDATE user_device_tokens SET tenant_id=$1,updated_at=now()
+                     WHERE session_id=$2 AND user_id=$3 AND revoked_at IS NULL",
+                )
+                .bind(claims.tenant_id)
+                .bind(sid)
+                .bind(c.user_id)
+                .execute(&mut *tx)
+                .await
+                .is_err())
         {
             return unavailable();
         }

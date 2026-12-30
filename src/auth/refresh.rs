@@ -169,6 +169,13 @@ pub(super) async fn revoke_all_for_user(
     .bind(user_id)
     .execute(&mut *conn)
     .await?;
+    sqlx::query(
+        "UPDATE user_device_tokens SET revoked_at=COALESCE(revoked_at,now()),updated_at=now()
+         WHERE user_id=$1 AND revoked_at IS NULL",
+    )
+    .bind(user_id)
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
@@ -187,6 +194,14 @@ async fn revoke_family(conn: &mut PgConnection, family_id: Uuid) -> Result<(), s
     .bind(family_id)
     .execute(&mut *conn)
     .await?;
+    sqlx::query(
+        "UPDATE user_device_tokens SET revoked_at=COALESCE(revoked_at,now()),updated_at=now()
+         WHERE session_id IN (SELECT id FROM auth_sessions WHERE family_id=$1)
+           AND revoked_at IS NULL",
+    )
+    .bind(family_id)
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
@@ -200,6 +215,13 @@ async fn revoke_session(conn: &mut PgConnection, session_id: Uuid) -> Result<(),
     .await?;
     sqlx::query(
         "UPDATE auth_refresh_tokens SET revoked_at=COALESCE(revoked_at,now())
+         WHERE session_id=$1 AND revoked_at IS NULL",
+    )
+    .bind(session_id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE user_device_tokens SET revoked_at=COALESCE(revoked_at,now()),updated_at=now()
          WHERE session_id=$1 AND revoked_at IS NULL",
     )
     .bind(session_id)
