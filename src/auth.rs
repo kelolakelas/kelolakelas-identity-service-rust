@@ -1,3 +1,4 @@
+mod devices;
 mod factor;
 mod platform;
 mod refresh;
@@ -10,7 +11,7 @@ use axum::{
     extract::{State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
@@ -38,6 +39,7 @@ struct Auth {
     resend: String,
     api_key: String,
     from: String,
+    internal_credential: Option<ring::digest::Digest>,
 }
 fn setting(key: &str, default: &str) -> String {
     env::var(key)
@@ -51,6 +53,8 @@ pub fn routes(db: PgPool, cache: Option<redis::Client>) -> Result<Router, &'stat
             .parse::<i64>()
             .map_err(|_| "invalid auth setting")
     };
+    let internal_raw = setting("INTERNAL_SERVICE_CREDENTIAL", "");
+    let internal_raw = internal_raw.trim();
     let auth = Auth {
         db,
         cache,
@@ -84,6 +88,8 @@ pub fn routes(db: PgPool, cache: Option<redis::Client>) -> Result<Router, &'stat
             .into(),
         api_key: setting("RESEND_API_KEY", ""),
         from: setting("RESEND_FROM_EMAIL", ""),
+        internal_credential: (!internal_raw.is_empty())
+            .then(|| ring::digest::digest(&ring::digest::SHA256, internal_raw.as_bytes())),
         http: reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
@@ -91,6 +97,14 @@ pub fn routes(db: PgPool, cache: Option<redis::Client>) -> Result<Router, &'stat
             .map_err(|_| "email client unavailable")?,
     };
     Ok(Router::new()
+        .route(
+            "/internal/devices/push-tokens/query",
+            post(devices::internal_query),
+        )
+        .route(
+            "/internal/devices/push-tokens/prune",
+            post(devices::internal_prune),
+        )
         .nest(
             "/api/v1",
             tenant::routes()
@@ -100,6 +114,10 @@ pub fn routes(db: PgPool, cache: Option<redis::Client>) -> Result<Router, &'stat
                 .route("/auth/refresh", post(refresh::refresh))
                 .route("/auth/logout", post(refresh::logout))
                 .route("/auth/me", get(refresh::me))
+                .route(
+                    "/devices/push-token",
+                    put(devices::upsert).delete(devices::delete),
+                )
                 .route("/auth/memberships", get(sessions::list))
                 .route("/auth/tenant", post(sessions::switch))
                 .route("/internal/session/check", get(sessions::check))
