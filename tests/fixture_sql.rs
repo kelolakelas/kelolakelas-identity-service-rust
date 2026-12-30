@@ -9,7 +9,22 @@ use kelolakelas_identity_service_rust::fixture_sql;
 use sqlx::{Connection, PgConnection};
 
 async fn connect() -> Option<PgConnection> {
-    let url = std::env::var("KEL_PROTO_TEST_DATABASE_URL").ok()?;
+    let url = std::env::var("KEL_PROTO_TEST_DATABASE_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            std::env::var("TEST_DATABASE_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        });
+    let Some(url) = url else {
+        if std::env::var("CI_REQUIRE_DB_TESTS").as_deref() == Ok("1") {
+            panic!(
+                "CI_REQUIRE_DB_TESTS=1 but KEL_PROTO_TEST_DATABASE_URL/TEST_DATABASE_URL is not set"
+            );
+        }
+        return None;
+    };
     let mut conn = PgConnection::connect(&url).await.expect("test database");
     sqlx::query("DROP TABLE IF EXISTS public.kel_proto_tx")
         .execute(&mut conn)
@@ -30,6 +45,7 @@ async fn committed(conn: &mut PgConnection) -> Vec<(i32, String)> {
 }
 
 #[tokio::test]
+#[ignore = "requires PostgreSQL"]
 async fn round_trip_commits_one_typed_row_and_rolls_back_on_failure() {
     let Some(mut conn) = connect().await else {
         eprintln!("KEL_PROTO_TEST_DATABASE_URL unset; SQLx round trip skipped");

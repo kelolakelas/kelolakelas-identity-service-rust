@@ -347,3 +347,42 @@ pub(super) async fn verify(
     verified.platform_factor_version = version;
     success(json!({"token":verified.sign(&auth.secret,None)}))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn totp_now(secret: &[u8]) -> String {
+        let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret);
+        let step = OffsetDateTime::now_utc().unix_timestamp() / 30;
+        let tag = hmac::sign(&key, &step.to_be_bytes());
+        let bytes = tag.as_ref();
+        let offset = usize::from(bytes[19] & 15);
+        let value = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap()) & 0x7fff_ffff;
+        format!("{:06}", value % 1_000_000)
+    }
+
+    #[test]
+    fn seal_and_open_round_trip_and_reject_tampering() {
+        let key = [0x42_u8; 32];
+        let secret = b"platform-totp-secret";
+        let sealed = seal(&key, secret).unwrap();
+        assert_eq!(open(&key, &sealed).unwrap(), secret);
+
+        let mut tampered = sealed.clone();
+        *tampered.last_mut().unwrap() ^= 0xff;
+        assert!(open(&key, &tampered).is_err());
+        assert!(open(&[0x99_u8; 32], &sealed).is_err());
+        assert!(open(&key, &[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn valid_code_accepts_current_totp_and_rejects_malformed() {
+        let secret = b"12345678901234567890";
+        let code = totp_now(secret);
+        assert!(valid_code(secret, &code));
+        assert!(!valid_code(secret, "12345"));
+        assert!(!valid_code(secret, "abcdef"));
+        assert!(!valid_code(secret, ""));
+    }
+}

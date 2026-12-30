@@ -206,7 +206,13 @@ pub async fn run() -> Result<(), &'static str> {
         .layer(middleware::from_fn(log_http));
     let mut term = signal(SignalKind::terminate()).map_err(|_| "signal setup failed")?;
     let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "signal setup failed")?;
-    let grpc = TcpListener::bind(("0.0.0.0", 50051))
+    let grpc_port = std::env::var("GRPC_PORT")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<u16>().map_err(|_| "invalid GRPC_PORT"))
+        .transpose()?
+        .unwrap_or(50051);
+    let grpc = TcpListener::bind(("0.0.0.0", grpc_port))
         .await
         .map_err(|_| "gRPC bind failed")?;
     let http = TcpListener::bind(("0.0.0.0", cfg.port))

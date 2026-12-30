@@ -201,3 +201,20 @@ async fn grant(conn: &mut PgConnection, tenant: Uuid, user: Uuid, role: Uuid) ->
     Ok(sqlx::query_scalar("INSERT INTO tenant_members(tenant_id,user_id,role_id,is_active) VALUES($1,$2,$3,true) RETURNING id")
         .bind(tenant).bind(user).bind(role).fetch_one(conn).await?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_and_parse_id_enforce_bounds() {
+        assert!(text("hello", 5));
+        assert!(!text("", 5));
+        assert!(!text("hello!", 5));
+        assert!(text("halo", 4));
+
+        let id = Uuid::new_v4();
+        assert_eq!(parse_id(&id.to_string(), "bad").ok(), Some(id));
+        assert!(parse_id("not-a-uuid", "bad").is_err());
+    }
+}

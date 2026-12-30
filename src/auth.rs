@@ -462,3 +462,55 @@ async fn cache_permissions(auth: &Auth, tenant: Uuid, role: Uuid) {
     })
     .await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn email_normalizes_and_rejects_malformed_addresses() {
+        assert_eq!(
+            email("  User@Example.COM "),
+            Some("user@example.com".into())
+        );
+        for bad in [
+            "",
+            "no-at",
+            ".lead@example.com",
+            "trail.@example.com",
+            "a..b@example.com",
+            "user@-bad.com",
+            "user@bad-.com",
+            "user@nodot",
+            "user@a..b.com",
+            "a@b@c.com",
+            "a b@example.com",
+        ] {
+            assert_eq!(email(bad), None, "expected None for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn registration_fields_and_validation_error_omit_submitted_values() {
+        let long_phone = "1".repeat(51);
+        let fields = registration_fields("bad", false, "123", "", "Doe", Some(&long_phone));
+        let res = validation_error("RegisterPayload", &fields).expect("expected 400");
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        assert_eq!(name_limit(&"a".repeat(255)), None);
+        assert_eq!(name_limit(&"a".repeat(256)), Some("max"));
+        assert_eq!(phone_limit(Some(&"1".repeat(50))), None);
+        assert_eq!(phone_limit(Some(&"1".repeat(51))), Some("max"));
+    }
+
+    #[test]
+    fn bearer_extracts_exact_prefix_only() {
+        let mut h = HeaderMap::new();
+        assert_eq!(bearer(&h), "");
+        h.insert("authorization", HeaderValue::from_static("Basic xyz"));
+        assert_eq!(bearer(&h), "");
+        h.insert("authorization", HeaderValue::from_static("Bearer tok123"));
+        assert_eq!(bearer(&h), "tok123");
+    }
+}
