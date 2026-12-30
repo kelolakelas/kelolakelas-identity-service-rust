@@ -696,7 +696,7 @@ mod tests {
     #[test]
     fn extracts_only_version_identifier_from_gcp_resource_name() {
         assert_eq!(
-            extract_version_id("projects/12345/secrets/dev-budget-jwt-secret/versions/7"),
+            extract_version_id("projects/12345/secrets/production-jwt-secret/versions/7"),
             Some("7".to_owned())
         );
         assert_eq!(extract_version_id(""), None);
