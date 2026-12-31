@@ -393,10 +393,6 @@ pub(super) async fn refresh(
     }
 
     let tenant = claims.tenant_id;
-    let role = claims.role_id;
-    if !tenant.is_nil() && !role.is_nil() {
-        cache_permissions(&auth, tenant, role).await;
-    }
     let (token, access_exp) = claims.sign_with_ttl(&auth.secret, boundary, auth.access_ttl_secs);
     no_store(reply(
         StatusCode::OK,

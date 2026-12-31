@@ -337,10 +337,15 @@ async fn authenticate(
     email: &str,
     password: String,
 ) -> Result<Option<PgRow>, sqlx::Error> {
-    let mut tx = auth.db.begin().await?;
-    let row=sqlx::query("SELECT id,email,password_hash,first_name,last_name,is_parent,failed_login_attempts,login_locked_until,session_valid_after
-        FROM users WHERE lower(email)=$1 AND deleted_at IS NULL ORDER BY id LIMIT 1 FOR UPDATE")
-        .bind(email).fetch_optional(&mut *tx).await?;
+    // Read without a transaction or row lock so bcrypt (~250ms) never holds a
+    // DB connection or blocks concurrent logins/writes on the users row.
+    let row = sqlx::query(
+        "SELECT id,email,password_hash,first_name,last_name,is_parent,failed_login_attempts,login_locked_until,session_valid_after
+        FROM users WHERE lower(email)=$1 AND deleted_at IS NULL ORDER BY id LIMIT 1",
+    )
+    .bind(email)
+    .fetch_optional(&auth.db)
+    .await?;
     let Some(row) = row else {
         let _ = matches(password, auth.dummy.to_string()).await;
         return Ok(None);
@@ -351,16 +356,37 @@ async fn authenticate(
     if lock.is_some_and(|until| now < until) {
         return Ok(None);
     }
+    let user_id: Uuid = row.get("id");
     let attempts = row.get::<i32, _>("failed_login_attempts");
-    if !valid || attempts != 0 || lock.is_some() {
-        let lockout = !valid && i64::from(attempts) + 1 >= auth.threshold;
-        let until = lockout.then(|| now + time::Duration::minutes(auth.lockout));
-        let count = if valid || lockout { 0 } else { attempts + 1 };
-        sqlx::query("UPDATE users SET failed_login_attempts=$1,login_locked_until=$2,updated_at=now() WHERE id=$3")
-            .bind(count).bind(until).bind(row.get::<Uuid,_>("id")).execute(&mut *tx).await?;
+    if !valid {
+        let lockout_mins = i32::try_from(auth.lockout).unwrap_or(i32::MAX);
+        sqlx::query(
+            "UPDATE users
+            SET failed_login_attempts = CASE WHEN failed_login_attempts + 1 >= $2 THEN 0 ELSE failed_login_attempts + 1 END,
+                login_locked_until = CASE WHEN failed_login_attempts + 1 >= $2 THEN now() + make_interval(mins => $3) ELSE login_locked_until END,
+                updated_at = now()
+            WHERE id = $1 AND (login_locked_until IS NULL OR login_locked_until <= now())",
+        )
+        .bind(user_id)
+        .bind(auth.threshold)
+        .bind(lockout_mins)
+        .execute(&auth.db)
+        .await?;
+        return Ok(None);
     }
-    tx.commit().await?;
-    Ok(valid.then_some(row))
+    if attempts != 0 || lock.is_some() {
+        let updated = sqlx::query(
+            "UPDATE users SET failed_login_attempts = 0, login_locked_until = NULL, updated_at = now()
+            WHERE id = $1 AND (login_locked_until IS NULL OR login_locked_until <= now())",
+        )
+        .bind(user_id)
+        .execute(&auth.db)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Ok(None);
+        }
+    }
+    Ok(Some(row))
 }
 
 async fn login(State(auth): State<Auth>, payload: Result<Json<Login>, JsonRejection>) -> Response {
@@ -399,7 +425,6 @@ async fn login(State(auth): State<Auth>, payload: Result<Json<Login>, JsonReject
                 claims.tenant_id = row.get("tenant_id");
                 claims.role_id = row.get("role_id");
                 claims.member_id = row.get("id");
-                cache_permissions(&auth, claims.tenant_id, claims.role_id).await;
             }
             Ok(None) => (),
             Err(_) => return unavailable(),
@@ -444,23 +469,6 @@ async fn login(State(auth): State<Auth>, payload: Result<Json<Login>, JsonReject
         ),
     )
         .into_response()
-}
-
-async fn cache_permissions(auth: &Auth, tenant: Uuid, role: Uuid) {
-    let Some(cache) = &auth.cache else { return };
-    let Ok(permissions)=sqlx::query_scalar::<_,String>("SELECT p.name FROM permissions p JOIN role_permissions rp ON rp.permission_id=p.id WHERE rp.role_id=$1")
-        .bind(role).fetch_all(&auth.db).await else{return};
-    let _ = tokio::time::timeout(Duration::from_secs(1), async {
-        let mut conn = cache.get_multiplexed_async_connection().await?;
-        redis::cmd("SET")
-            .arg(format!("tenant:{tenant}:role:{role}:permissions"))
-            .arg(json!(permissions).to_string())
-            .arg("EX")
-            .arg(86400)
-            .query_async::<()>(&mut conn)
-            .await
-    })
-    .await;
 }
 
 #[cfg(test)]

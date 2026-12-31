@@ -158,6 +158,7 @@ async fn pool(
     let max_idle = 10usize.min(max_connections as usize);
     let db = PgPoolOptions::new()
         .max_connections(max_connections)
+        .acquire_timeout(Duration::from_secs(5))
         .idle_timeout(None)
         .max_lifetime(Duration::from_secs(3600))
         .after_release(move |_, _| {
