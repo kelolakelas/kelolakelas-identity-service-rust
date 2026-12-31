@@ -137,7 +137,6 @@ pub(super) async fn register(
     claims.member_id = member;
     claims.sid = Some(session_id);
     let (token, access_exp) = claims.sign_with_ttl(&auth.secret, None, auth.access_ttl_secs);
-    cache_permissions(&auth, id, role).await;
     Ok((
         [("cache-control", "no-store")],
         created(

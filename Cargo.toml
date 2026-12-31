@@ -40,3 +40,8 @@ base64 = "0.22"
 data-encoding = "2"
 ring = "0.17"
 time = "0.3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
